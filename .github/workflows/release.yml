@@ -48,7 +48,7 @@ jobs:
           - os: windows-latest
             plataforma: windows
             artifact_name: LATOX_WoundHeal-Windows.exe
-          - os: macos-latest
+          - os: macos-15-intel
             plataforma: macos
             artifact_name: LATOX_WoundHeal-macOS.zip
           - os: ubuntu-latest
