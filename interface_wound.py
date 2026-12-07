@@ -4,7 +4,253 @@ import numpy as np
 import pandas as pd
 from PIL import Image
 from streamlit_drawable_canvas import st_canvas
+from io import BytesIO
 import gc # Importado para gestão manual de memória RAM
+
+try:
+    from openpyxl.styles import Font, PatternFill, Alignment, Border, Side
+    from openpyxl.utils import get_column_letter
+    OPENPYXL_DISPONIVEL = True
+except ImportError:
+    OPENPYXL_DISPONIVEL = False
+
+
+def criar_df_inicial(lista_resultados):
+    """Cria o DataFrame base editável a partir das imagens processadas."""
+    linhas = []
+    for item in lista_resultados:
+        linhas.append({
+            "Arquivo": item["Arquivo"],
+            "Grupo / Tratamento": "",
+            "Poço / Réplica": "",
+            "Tempo (h)": None,
+            "Área da Ferida (µm²)": float(item["Área da Ferida (µm²)"]),
+            "Observações": "",
+        })
+    df = pd.DataFrame(linhas, columns=[
+        "Arquivo",
+        "Grupo / Tratamento",
+        "Poço / Réplica",
+        "Tempo (h)",
+        "Área da Ferida (µm²)",
+        "Observações",
+    ])
+    df["Tempo (h)"] = pd.to_numeric(df["Tempo (h)"], errors="coerce")
+    df["Área da Ferida (µm²)"] = pd.to_numeric(df["Área da Ferida (µm²)"], errors="coerce")
+    return df
+
+
+def sincronizar_tabela_ensaio(lista_resultados):
+    """
+    Mantém as edições manuais do usuário (Grupo, Poço, Tempo, Observações e linhas extras)
+    enquanto atualiza automaticamente as áreas quando sliders, escala ou uploads mudam.
+    """
+    # Garante chaves únicas caso existam arquivos com mesmo nome
+    mapa_atual = {}
+    contagem_nomes = {}
+    resultados_unicos = []
+    for item in lista_resultados:
+        nome_base = item["Arquivo"]
+        if nome_base in contagem_nomes:
+            contagem_nomes[nome_base] += 1
+            nome_unico = f"{nome_base} ({contagem_nomes[nome_base]})"
+        else:
+            contagem_nomes[nome_base] = 1
+            nome_unico = nome_base
+        area_val = float(item["Área da Ferida (µm²)"])
+        mapa_atual[nome_unico] = area_val
+        resultados_unicos.append({"Arquivo": nome_unico, "Área da Ferida (µm²)": area_val})
+
+    if "df_base_editor" not in st.session_state:
+        st.session_state["df_base_editor"] = criar_df_inicial(resultados_unicos)
+        st.session_state["mapa_areas_anterior"] = mapa_atual.copy()
+        st.session_state["editor_version"] = 0
+        return
+
+    mapa_ant = st.session_state.get("mapa_areas_anterior", {})
+    if mapa_atual != mapa_ant:
+        df_prev = st.session_state.get("ultimo_df_editado", st.session_state["df_base_editor"]).copy()
+        novas_linhas = []
+        arquivos_presentes = set()
+
+        for _, row in df_prev.iterrows():
+            arq = "" if pd.isna(row.get("Arquivo")) else str(row.get("Arquivo"))
+            if arq in mapa_atual:
+                arquivos_presentes.add(arq)
+                nova_linha = row.to_dict()
+                # Atualiza a área apenas se o cálculo da imagem mudou
+                if mapa_atual[arq] != mapa_ant.get(arq):
+                    nova_linha["Área da Ferida (µm²)"] = mapa_atual[arq]
+                novas_linhas.append(nova_linha)
+            elif arq not in mapa_ant:
+                # Preserva linhas adicionadas manualmente pelo usuário na tabela
+                novas_linhas.append(row.to_dict())
+
+        # Adiciona imagens recém-carregadas (ou cujo ajuste foi alterado após exclusão)
+        for item in resultados_unicos:
+            arq = item["Arquivo"]
+            if arq not in arquivos_presentes and (arq not in mapa_ant or mapa_atual[arq] != mapa_ant.get(arq)):
+                novas_linhas.append({
+                    "Arquivo": arq,
+                    "Grupo / Tratamento": "",
+                    "Poço / Réplica": "",
+                    "Tempo (h)": None,
+                    "Área da Ferida (µm²)": item["Área da Ferida (µm²)"],
+                    "Observações": "",
+                })
+
+        df_novo = pd.DataFrame(novas_linhas, columns=[
+            "Arquivo",
+            "Grupo / Tratamento",
+            "Poço / Réplica",
+            "Tempo (h)",
+            "Área da Ferida (µm²)",
+            "Observações",
+        ])
+        df_novo["Tempo (h)"] = pd.to_numeric(df_novo["Tempo (h)"], errors="coerce")
+        df_novo["Área da Ferida (µm²)"] = pd.to_numeric(df_novo["Área da Ferida (µm²)"], errors="coerce")
+
+        st.session_state["df_base_editor"] = df_novo
+        st.session_state["mapa_areas_anterior"] = mapa_atual.copy()
+        st.session_state["editor_version"] = st.session_state.get("editor_version", 0) + 1
+
+
+def calcular_metricas_ensaio(df_editado):
+    """
+    Calcula colunas derivadas: Área em mm² e % de Fechamento da Ferida por (Grupo, Poço)
+    em relação ao menor Tempo (h) informado para aquele poço (T0).
+    """
+    df = df_editado.copy()
+    for col_txt in ["Arquivo", "Grupo / Tratamento", "Poço / Réplica", "Observações"]:
+        if col_txt not in df.columns:
+            df[col_txt] = ""
+        df[col_txt] = df[col_txt].fillna("").astype(str).str.strip()
+
+    df["Tempo (h)"] = pd.to_numeric(df.get("Tempo (h)"), errors="coerce")
+    df["Área da Ferida (µm²)"] = pd.to_numeric(df.get("Área da Ferida (µm²)"), errors="coerce")
+    df["Área da Ferida (mm²)"] = (df["Área da Ferida (µm²)"] / 1_000_000.0).round(4)
+    df["Fechamento (%)"] = np.nan
+
+    mascara_valida = df["Tempo (h)"].notna() & df["Área da Ferida (µm²)"].notna()
+    if mascara_valida.any():
+        df_val = df.loc[mascara_valida]
+        for (_, _), grupo_idx in df_val.groupby(["Grupo / Tratamento", "Poço / Réplica"]).groups.items():
+            sub = df.loc[grupo_idx]
+            t_min = sub["Tempo (h)"].min()
+            area_t0 = sub.loc[sub["Tempo (h)"] == t_min, "Área da Ferida (µm²)"].mean()
+            if pd.notna(area_t0) and area_t0 > 0:
+                fechamento = ((area_t0 - sub["Área da Ferida (µm²)"]) / area_t0) * 100.0
+                df.loc[grupo_idx, "Fechamento (%)"] = fechamento.round(2)
+
+    colunas_ordenadas = [
+        "Arquivo",
+        "Grupo / Tratamento",
+        "Poço / Réplica",
+        "Tempo (h)",
+        "Área da Ferida (µm²)",
+        "Área da Ferida (mm²)",
+        "Fechamento (%)",
+        "Observações",
+    ]
+    return df[colunas_ordenadas]
+
+
+def gerar_resumo_por_grupo(df_calculado):
+    """Gera resumo estatístico (Média, DP e EPM) agrupado por Grupo / Tratamento e Tempo (h)."""
+    df_validos = df_calculado[
+        (df_calculado["Grupo / Tratamento"] != "")
+        & df_calculado["Tempo (h)"].notna()
+        & df_calculado["Área da Ferida (µm²)"].notna()
+    ].copy()
+
+    if df_validos.empty:
+        return pd.DataFrame()
+
+    resumo = (
+        df_validos.groupby(["Grupo / Tratamento", "Tempo (h)"], as_index=False)
+        .agg(
+            N=("Área da Ferida (µm²)", "count"),
+            Media_Area_um2=("Área da Ferida (µm²)", "mean"),
+            DP_Area_um2=("Área da Ferida (µm²)", "std"),
+            Media_Fechamento_pct=("Fechamento (%)", "mean"),
+            DP_Fechamento_pct=("Fechamento (%)", "std"),
+        )
+        .sort_values(["Grupo / Tratamento", "Tempo (h)"])
+    )
+    resumo["EPM_Fechamento_pct"] = resumo["DP_Fechamento_pct"] / np.sqrt(resumo["N"])
+    resumo = resumo.rename(columns={
+        "Media_Area_um2": "Média Área (µm²)",
+        "DP_Area_um2": "DP Área (µm²)",
+        "Media_Fechamento_pct": "Média Fechamento (%)",
+        "DP_Fechamento_pct": "DP Fechamento (%)",
+        "EPM_Fechamento_pct": "EPM Fechamento (%)",
+    })
+    return resumo.round(2)
+
+
+def estilizar_planilha_openpyxl(ws):
+    """Aplica formatação limpa de cabeçalho, bordas e largura automática nas colunas do Excel."""
+    fill_header = PatternFill(start_color="1F4E78", end_color="1F4E78", fill_type="solid")
+    font_header = Font(color="FFFFFF", bold=True)
+    alinhamento_header = Alignment(horizontal="center", vertical="center", wrap_text=True)
+    borda_fina = Border(
+        left=Side(style="thin", color="D9D9D9"),
+        right=Side(style="thin", color="D9D9D9"),
+        top=Side(style="thin", color="D9D9D9"),
+        bottom=Side(style="thin", color="D9D9D9"),
+    )
+
+    ws.freeze_panes = "A2"
+
+    for cell in ws[1]:
+        cell.fill = fill_header
+        cell.font = font_header
+        cell.alignment = alinhamento_header
+        cell.border = borda_fina
+
+    formatos_numericos = {
+        "Tempo (h)": "0.##",
+        "Área da Ferida (µm²)": "#,##0.00",
+        "Área da Ferida (mm²)": "0.0000",
+        "Fechamento (%)": "0.00",
+        "Média Área (µm²)": "#,##0.00",
+        "DP Área (µm²)": "#,##0.00",
+        "Média Fechamento (%)": "0.00",
+        "DP Fechamento (%)": "0.00",
+        "EPM Fechamento (%)": "0.00",
+    }
+
+    cabecalhos = {cell.column: str(cell.value or "") for cell in ws[1]}
+
+    for row in ws.iter_rows(min_row=2, max_row=ws.max_row, max_col=ws.max_column):
+        for cell in row:
+            cell.border = borda_fina
+            nome_col = cabecalhos.get(cell.column, "")
+            if nome_col in formatos_numericos and isinstance(cell.value, (int, float)):
+                cell.number_format = formatos_numericos[nome_col]
+
+    for col_idx in range(1, ws.max_column + 1):
+        letra = get_column_letter(col_idx)
+        max_len = max(
+            (len(str(ws.cell(row=r, column=col_idx).value or "")) for r in range(1, ws.max_row + 1)),
+            default=12,
+        )
+        ws.column_dimensions[letra].width = min(max(max_len + 4, 14), 45)
+
+
+def exportar_para_excel(df_calculado, df_resumo):
+    """Gera o arquivo Excel (.xlsx) em memória com abas formatadas."""
+    buffer = BytesIO()
+    with pd.ExcelWriter(buffer, engine="openpyxl") as writer:
+        df_calculado.to_excel(writer, index=False, sheet_name="Resultados_Ensaio")
+        estilizar_planilha_openpyxl(writer.sheets["Resultados_Ensaio"])
+
+        if not df_resumo.empty:
+            df_resumo.to_excel(writer, index=False, sheet_name="Resumo_Por_Grupo")
+            estilizar_planilha_openpyxl(writer.sheets["Resumo_Por_Grupo"])
+
+    buffer.seek(0)
+    return buffer.getvalue()
 
 # Configuração da página
 st.set_page_config(page_title="WoundHeal-AI Pro", layout="wide")
@@ -22,7 +268,7 @@ arquivos_upados = st.file_uploader("Selecione as fotos (Ordem cronológica)", ty
 if arquivos_upados:
     st.success(f"{len(arquivos_upados)} imagens carregadas. Iniciando processamento otimizado...")
     resultados = []
-    aba_imagens, aba_graficos = st.tabs(["Visualização e Ajustes", "Resultados e Gráficos"])
+    aba_imagens, aba_resultados = st.tabs(["Visualização e Ajustes", "Tabela de Resultados"])
     
     with aba_imagens:
         for arquivo in arquivos_upados:
@@ -161,15 +407,100 @@ if arquivos_upados:
                 
                 st.divider()
 
-    with aba_graficos:
-        st.subheader("Tabela de Resultados Consolidada")
-        df_resultados = pd.DataFrame(resultados)
-        st.dataframe(df_resultados)
-        
-        csv = df_resultados.to_csv(index=False).encode('utf-8')
-        st.download_button("Baixar Tabela (CSV)", csv, "resultados_latox.csv", "text/csv")
-        
-        st.subheader("Gráfico de Fechamento")
-        st.line_chart(df_resultados.set_index('Arquivo')['Área da Ferida (µm²)'])
+    with aba_resultados:
+        sincronizar_tabela_ensaio(resultados)
+
+        col_titulo, col_reset = st.columns([4, 1])
+        with col_titulo:
+            st.subheader("Tabela Editável de Resultados")
+            st.caption(
+                "Edite diretamente as células (como no Excel), cole dados com Ctrl+V ou adicione/exclua linhas. "
+                "Ao informar **Tempo (h)** (e opcionalmente **Grupo** e **Poço**), a **% de Fechamento** é calculada automaticamente."
+            )
+        with col_reset:
+            st.write("")
+            if st.button("🔄 Restaurar Tabela"):
+                st.session_state.pop("df_base_editor", None)
+                st.session_state.pop("ultimo_df_editado", None)
+                st.session_state.pop("mapa_areas_anterior", None)
+                sincronizar_tabela_ensaio(resultados)
+                st.session_state["editor_version"] = st.session_state.get("editor_version", 0) + 1
+                st.rerun()
+
+        df_editado = st.data_editor(
+            st.session_state["df_base_editor"],
+            num_rows="dynamic",
+            use_container_width=True,
+            hide_index=True,
+            key=f"editor_resultados_{st.session_state.get('editor_version', 0)}",
+            column_config={
+                "Arquivo": st.column_config.TextColumn(
+                    "Arquivo",
+                    help="Nome da imagem original (ou identificação manual).",
+                ),
+                "Grupo / Tratamento": st.column_config.TextColumn(
+                    "Grupo / Tratamento",
+                    help="Ex.: Controle, Peçonha 10 µg/mL, Toxina 5 µg/mL",
+                ),
+                "Poço / Réplica": st.column_config.TextColumn(
+                    "Poço / Réplica",
+                    help="Ex.: A1, A2, A3 ou Réplica 1",
+                ),
+                "Tempo (h)": st.column_config.NumberColumn(
+                    "Tempo (h)",
+                    help="Tempo de incubação em horas (ex.: 0, 6, 12, 24).",
+                    min_value=0.0,
+                    step=1.0,
+                    format="%.1f",
+                ),
+                "Área da Ferida (µm²)": st.column_config.NumberColumn(
+                    "Área da Ferida (µm²)",
+                    help="Área calculada automaticamente (editável caso deseje ajustar manualmente).",
+                    min_value=0.0,
+                    format="%.2f",
+                ),
+                "Observações": st.column_config.TextColumn(
+                    "Observações",
+                    help="Anotações opcionais sobre o poço ou a imagem.",
+                ),
+            },
+        )
+        st.session_state["ultimo_df_editado"] = df_editado.copy()
+
+        df_calculado = calcular_metricas_ensaio(df_editado)
+        df_resumo = gerar_resumo_por_grupo(df_calculado)
+
+        with st.expander("Prévia da Planilha Final (com Área em mm² e % de Fechamento)", expanded=True):
+            st.dataframe(df_calculado, use_container_width=True, hide_index=True)
+
+        if not df_resumo.empty:
+            st.subheader("Resumo Estatístico por Grupo e Tempo")
+            st.dataframe(df_resumo, use_container_width=True, hide_index=True)
+
+        col_dl_xlsx, col_dl_csv = st.columns(2)
+        with col_dl_xlsx:
+            if OPENPYXL_DISPONIVEL:
+                arquivo_excel = exportar_para_excel(df_calculado, df_resumo)
+                st.download_button(
+                    label="📥 Baixar Planilha Excel (.xlsx)",
+                    data=arquivo_excel,
+                    file_name="resultados_latox.xlsx",
+                    mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                    use_container_width=True,
+                )
+            else:
+                st.warning("Instale o pacote `openpyxl` (`pip install openpyxl`) para habilitar o download em `.xlsx`.")
+
+        with col_dl_csv:
+            csv_ptbr = df_calculado.to_csv(index=False, sep=";", decimal=",").encode("utf-8-sig")
+            st.download_button(
+                label="📄 Baixar CSV (Excel PT-BR)",
+                data=csv_ptbr,
+                file_name="resultados_latox.csv",
+                mime="text/csv",
+                use_container_width=True,
+            )
 else:
+    for chave_estado in ("df_base_editor", "ultimo_df_editado", "mapa_areas_anterior"):
+        st.session_state.pop(chave_estado, None)
     st.info("Aguardando o upload das imagens...")

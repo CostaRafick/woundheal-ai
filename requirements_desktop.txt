@@ -1,0 +1,7 @@
+pyside6-essentials
+opencv-python-headless
+numpy
+pandas
+Pillow
+openpyxl
+pyinstaller

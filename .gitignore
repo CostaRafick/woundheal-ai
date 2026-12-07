@@ -1,0 +1,18 @@
+# Ambientes virtuais e cache Python
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+*$py.class
+
+# Arquivos temporários de compilação PyInstaller
+build/
+dist/
+*.spec
+*.bak
+
+# Arquivos do sistema operacional e editores
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
