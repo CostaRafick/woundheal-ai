@@ -24,9 +24,7 @@ Baixe a versão mais recente diretamente na aba **Releases**:
 ## Principais Recursos
 
 - **Processamento local sem travamentos:** carrega dezenas ou centenas de fotos (`.PNG`, `.JPG`, `.JPEG`, `.TIF`, `.BMP`) com cache LRU otimizado.
-- **Detecção automática e ajuste manual:** modos **Textura/Bordas**, **Intensidade** (com filtro ocular para microscópios) e **Desenho Manual por Polígono**.
-- **Organização estilo Photoshop:** agrupe fotos em pastas (`Ctrl+G`), desagrupe (`Ctrl+Shift+G`), arraste e solte, renomeie com **duplo-clique** e valide cada poço com o **checklist Análise OK**.
-- **Desfazer e Refazer completos:** histórico com `Ctrl+Z` e `Ctrl+Y`.
-- **Tabela editável + Excel:** edição direta de células, cópia/cola estilo Excel (`Ctrl+C`/`Ctrl+V`), preenchimento em lote e exportação para **Excel (`.xlsx`)** e **CSV (PT-BR)**.
+- **Detecção automática e ajuste manual:** com **filtro ocular para microscópios** e **Desenho Manual por Polígono**.
+- **Organização** agrupe fotos em pastas (`Ctrl+G`), desagrupe (`Ctrl+Shift+G`), arraste e solte, renomeie com **duplo-clique** e valide cada poço com o **checklist Análise OK**.
+- **Tabela editável + Excel:** edição direta de células, preenchimento em lote e exportação para **Excel (`.xlsx`)** e **CSV (PT-BR)**.
 - **Sessões portáteis (`.latox`):** salve todo o ensaio (fotos, grupos, ajustes e tabela) em um único arquivo para continuar depois ou enviar para colegas.
-- **Modo Claro e Modo Escuro** com interruptor deslizante + **tutorial interativo** no primeiro acesso.
